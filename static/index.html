@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>一键图片描述 · AI Builders Space</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --card: #1a1d24;
+    --border: #2a2f3a;
+    --text: #e8eaed;
+    --muted: #9aa0aa;
+    --accent: #6ee7b7;
+    --accent2: #60a5fa;
+    --danger: #f87171;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.6;
+  }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 32px 20px 60px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  .sub { color: var(--muted); font-size: 14px; margin: 0 0 24px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 20px;
+    margin-bottom: 18px;
+  }
+  .card h2 { font-size: 16px; margin: 0 0 12px; color: var(--accent); }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 4px; }
+  input[type=text], select, textarea {
+    width: 100%;
+    background: #11141a;
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 14px;
+    font-family: inherit;
+  }
+  textarea { resize: vertical; min-height: 56px; }
+  input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent2); outline-offset: 0; }
+  .drag {
+    display: inline-block;
+    background: linear-gradient(135deg, var(--accent2), var(--accent));
+    color: #0b1220;
+    font-weight: 700;
+    padding: 12px 18px;
+    border-radius: 10px;
+    cursor: grab;
+    user-select: none;
+    margin-top: 14px;
+    font-size: 15px;
+  }
+  .drag:active { cursor: grabbing; }
+  .drag:hover { filter: brightness(1.08); }
+  button.act {
+    background: var(--accent2);
+    color: #0b1220;
+    border: 0;
+    border-radius: 8px;
+    padding: 10px 18px;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+    margin-top: 12px;
+  }
+  button.act:disabled { opacity: .5; cursor: not-allowed; }
+  .result {
+    background: #11141a;
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--accent);
+    border-radius: 8px;
+    padding: 16px;
+    font-size: 16px;
+    min-height: 52px;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .result.err { border-left-color: var(--danger); color: var(--danger); font-size: 14px; }
+  .meta { color: var(--muted); font-size: 12px; margin-top: 8px; }
+  .hidden { display: none; }
+  code {
+    background: #11141a;
+    padding: 2px 6px;
+    border-radius: 5px;
+    font-size: 12px;
+    color: var(--accent);
+    word-break: break-all;
+  }
+  .steps { font-size: 14px; color: var(--muted); }
+  .steps li { margin-bottom: 6px; }
+  .spinner {
+    display: inline-block;
+    width: 14px; height: 14px;
+    border: 2px solid var(--muted);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin .8s linear infinite;
+    vertical-align: -2px;
+    margin-right: 6px;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  a { color: var(--accent2); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>一键图片描述</h1>
+  <p class="sub">部署在 AI Builders Space · 免 API Key · 视觉模型自动描述图片</p>
+
+  <!-- 自动描述区 -->
+  <div class="card" id="autoCard">
+    <h2>图片描述结果</h2>
+    <div id="imgPreview" class="hidden" style="margin-bottom:12px;">
+      <img id="imgEl" alt="预览" style="max-width:100%;max-height:240px;border-radius:8px;border:1px solid var(--border);">
+    </div>
+    <div class="result" id="result">等待图片地址…</div>
+    <div class="meta" id="meta"></div>
+    <div style="margin-top:14px;">
+      <label>描述要求（可改，比如「提取图中所有文字」）</label>
+      <textarea id="task">请用中文一句话描述这张图片</textarea>
+      <button class="act" id="reRun">重新描述</button>
+    </div>
+  </div>
+
+  <!-- bookmarklet 生成区 -->
+  <div class="card">
+    <h2>把书签拖到书签栏</h2>
+    <ol class="steps">
+      <li>把下面的按钮<strong>拖到浏览器书签栏</strong>。</li>
+      <li>在浏览器里打开任意一张图片（网址以 .jpg/.png/.webp 等结尾）。</li>
+      <li>点一下书签，就会跳到本页并自动出描述。</li>
+    </ol>
+    <div class="drag" id="bm" title="拖我到书签栏">🔍 描述这张图片</div>
+    <p class="meta">小工具代码（也可手动新建书签，把这段粘到网址栏）：</p>
+    <textarea id="bmCode" readonly style="font-family:monospace;font-size:11px;min-height:80px;"></textarea>
+  </div>
+
+  <!-- 手动输入区 -->
+  <div class="card">
+    <h2>手动输入图片网址</h2>
+    <label>图片 URL</label>
+    <input type="text" id="manualUrl" placeholder="https://example.com/cat.jpg">
+    <button class="act" id="manualRun">描述这张图</button>
+  </div>
+</div>
+
+<script>
+(function () {
+  var API = '/api/describe';
+  var $ = function (id) { return document.getElementById(id); };
+
+  // 生成 bookmarklet：读取当前图片页 URL，跳到本页并带 url 参数
+  function buildBookmarklet() {
+    var target = location.origin + location.pathname;
+    return 'javascript:(function(){' +
+      'var u=location.href;' +
+      'var isImg=/\\.(jpe?g|png|gif|webp|bmp|avif)(\\?|$)/i.test(u);' +
+      'if(!isImg && !(document.images.length===1 && document.body && document.body.children.length<=2)){' +
+        'if(!confirm("当前页面看起来不是一张图片，仍要描述吗？")) return;' +
+      '}' +
+      'window.open(' + JSON.stringify(target) + '?url=' + 'encodeURIComponent(u), "_blank");' +
+    '})();';
+  }
+
+  var bmCode = buildBookmarklet();
+  $('bmCode').value = bmCode;
+  $('bm').href = bmCode;
+
+  // 读取 url 参数并自动描述
+  var params = new URLSearchParams(location.search);
+  var imageUrl = params.get('url') || '';
+  var taskFromUrl = params.get('task');
+
+  function showPreview(url) {
+    if (/^https?:/i.test(url)) {
+      $('imgEl').src = url;
+      $('imgPreview').classList.remove('hidden');
+    }
+  }
+
+  async function runDescribe(url, task) {
+    if (!url) {
+      $('result').textContent = '没有拿到图片地址。请在下方手动输入图片 URL。';
+      $('result').classList.add('err');
+      return;
+    }
+    $('result').classList.remove('err');
+    $('result').innerHTML = '<span class="spinner"></span>正在识别图片…';
+    $('meta').textContent = '';
+    try {
+      var q = new URLSearchParams({ url: url, task: task });
+      var resp = await fetch(API + '?' + q.toString());
+      var data = await resp.json();
+      if (!resp.ok || data.error) {
+        throw new Error(data.error || ('HTTP ' + resp.status));
+      }
+      $('result').textContent = data.description || '（模型未返回描述）';
+      $('meta').textContent = '模型：' + (data.model || '-') +
+        ' · 图片获取：' + (data.image_source === 'data-url' ? '服务端抓取' : '原始URL');
+    } catch (e) {
+      $('result').classList.add('err');
+      $('result').textContent = '出错了：' + (e.message || e);
+    }
+  }
+
+  if (imageUrl) {
+    showPreview(imageUrl);
+    if (taskFromUrl) $('task').value = taskFromUrl;
+    runDescribe(imageUrl, $('task').value);
+  }
+
+  $('reRun').addEventListener('click', function () {
+    runDescribe(imageUrl || $('manualUrl').value.trim(), $('task').value.trim());
+  });
+
+  $('manualRun').addEventListener('click', function () {
+    var u = $('manualUrl').value.trim();
+    imageUrl = u;
+    showPreview(u);
+    runDescribe(u, $('task').value.trim());
+  });
+})();
+</script>
+</body>
+</html>
