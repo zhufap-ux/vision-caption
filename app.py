@@ -28,6 +28,8 @@ app = FastAPI(title="图片描述服务")
 API_BASE = "https://space.ai-builders.com/backend/v1"
 DEFAULT_MODEL = "gemini-3.8-flash"
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
+# 网关偶发会把请求路由到临时故障的上游（如 mistral.run 502）。按此顺序自动降级重试。
+FALLBACK_MODELS = ["gemini-3.8-flash", "gpt-5", "grok-4-fast", "gemini-4-argon"]
 
 # 静态页面挂到根路径（放在 /api 注册之后，避免路由抢占）
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
@@ -77,10 +79,10 @@ async def fetch_image_as_data_url(url: str) -> tuple[str | None, str | None]:
         return None, f"抓取异常：{type(exc).__name__}: {exc}"
 
 
-async def _call_vision(
+async def _call_vision_once(
     image_url: str, task: str, model: str, token: str
 ) -> tuple[str | None, dict | None, str | None]:
-    """调用视觉模型。返回 (描述文本, 原始响应, 错误信息)。
+    """单次调用视觉模型。返回 (描述文本, 原始响应, 错误信息)。
 
     只把图片 data URL 作为请求体发给模型网关；不落盘、不打印请求内容。
     """
@@ -108,11 +110,18 @@ async def _call_vision(
                 },
                 json=payload,
             )
-        data = resp.json()
     except Exception as exc:  # noqa: BLE001
         return None, None, f"调用模型异常：{type(exc).__name__}: {exc}"
 
-    if resp.status_code != 200 or "choices" not in data:
+    if resp.status_code != 200:
+        return None, None, f"HTTP {resp.status_code}：{resp.text[:200]}"
+
+    try:
+        data = resp.json()
+    except Exception as exc:  # noqa: BLE001
+        return None, None, f"响应解析失败：{type(exc).__name__}: {resp.text[:200]}"
+
+    if "choices" not in data:
         detail = data.get("detail", data) if isinstance(data, dict) else data
         return None, data, f"模型返回错误：{detail}"
 
@@ -121,6 +130,44 @@ async def _call_vision(
     except (KeyError, IndexError, TypeError):
         content = ""
     return content, data, None
+
+
+def _is_transient(error: str | None) -> bool:
+    """判断是否是可重试的临时故障（网关 5xx / 上游 bad gateway / 超时 / 连接异常）。
+
+    401/400 之类的永久性错误不重试，避免浪费时间。
+    """
+    if not error:
+        return False
+    e = error.lower()
+    return any(
+        kw in e
+        for kw in (
+            "502", "503", "504", "500", "bad gateway", "temporarily unavailable",
+            "timeout", "timed out", "调用模型异常", "响应解析失败",
+        )
+    )
+
+
+async def _call_vision(
+    image_url: str, task: str, model: str, token: str
+) -> tuple[str | None, dict | None, str | None]:
+    """调用视觉模型，遇到临时网关故障时按顺序换模型重试。
+
+    平台网关偶发会把请求路由到故障上游（如 mistral.run 返回 502 Bad gateway），
+    此时换一个模型重试通常就能成功。始终返回最后一次的结果与错误。
+    """
+    # 用户指定模型时优先用它，随后依次降级；默认模型已在列表首位则直接用列表
+    order = [model] + [m for m in FALLBACK_MODELS if m != model]
+    last_error = "未知错误"
+    for m in order:
+        content, data, error = await _call_vision_once(image_url, task, m, token)
+        if error is None:
+            return content, data, None
+        last_error = f"[{m}] {error}"
+        if not _is_transient(error):
+            break  # 永久性错误（如认证失败）不换模型
+    return None, None, last_error
 
 
 def _token_error():
