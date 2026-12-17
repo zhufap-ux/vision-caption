@@ -200,14 +200,43 @@
   var MAX_DATA_LEN = 700000; // 网关请求体上限约 1MB，图片 data URL 控制在此长度内留足余量
   var $ = function (id) { return document.getElementById(id); };
 
-  // 统一解析响应：非 JSON（如网关 413 HTML）时给出可读错误，而不是抛 JSON.parse 原始异常
+  // 统一解析响应：非 JSON（如网关 413/502 HTML）时给出可读错误，而不是抛 JSON.parse 原始异常
   async function parseResp(resp) {
     var ct = resp.headers.get('content-type') || '';
     if (ct.indexOf('application/json') < 0) {
       var txt = await resp.text();
-      throw new Error('服务返回异常（HTTP ' + resp.status + '）：' + txt.replace(/<[^>]*>/g, ' ').trim().slice(0, 120));
+      var err = new Error('服务返回异常（HTTP ' + resp.status + '）：' + txt.replace(/<[^>]*>/g, ' ').trim().slice(0, 120));
+      err.status = resp.status; // 带上状态码供重试判断
+      throw err;
     }
     return await resp.json();
+  }
+
+  // 带重试的请求：平台网关偶发把请求路由到故障上游（如 502 Bad gateway）。
+  // 只对临时性故障（5xx / 网络错误）重试，最多 2 次；401/400 等立即放弃。
+  async function fetchWithRetry(url, options, tries) {
+    tries = tries || 3;
+    var lastErr;
+    for (var i = 0; i < tries; i++) {
+      try {
+        var resp = await fetch(url, options);
+        var data = await parseResp(resp);
+        if (!resp.ok && (resp.status >= 500 || !data.error)) {
+          var e = new Error(data.error || ('HTTP ' + resp.status));
+          e.status = resp.status;
+          throw e;
+        }
+        return { resp: resp, data: data };  // 成功（含后端返回的 4xx 业务错误）
+      } catch (e) {
+        lastErr = e;
+        var code = e.status || 0;
+        var transient = (code >= 500 || code === 0 ||
+          /502|503|504|bad gateway|failed to fetch|networkerror|timeout/i.test(e.message || ''));
+        if (!transient || i === tries - 1) throw e;
+        await new Promise(function (r) { setTimeout(r, 500 * (i + 1)); }); // 递增退避
+      }
+    }
+    throw lastErr;
   }
 
   // 生成 bookmarklet：读取当前图片页 URL，跳到本页并带 url 参数
@@ -250,11 +279,9 @@
     $('meta').textContent = '';
     try {
       var q = new URLSearchParams({ url: url, task: task });
-      var resp = await fetch(API + '?' + q.toString());
-      var data = await parseResp(resp);
-      if (!resp.ok || data.error) {
-        throw new Error(data.error || ('HTTP ' + resp.status));
-      }
+      var out = await fetchWithRetry(API + '?' + q.toString());
+      var data = out.data;
+      if (data.error) throw new Error(data.error);
       $('result').textContent = data.description || '（模型未返回描述）';
       $('meta').textContent = '模型：' + (data.model || '-') +
         ' · 图片获取：' + (data.image_source === 'data-url' ? '服务端抓取' : '原始URL');
@@ -332,13 +359,13 @@
     $('meta').textContent = '';
     $('uploadStatus').textContent = '正在上传并识别（服务端不保存图片）…';
     try {
-      var resp = await fetch(UPLOAD_API, {
+      var out = await fetchWithRetry(UPLOAD_API, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ image: dataUrl, task: $('task').value.trim() })
       });
-      var data = await parseResp(resp);
-      if (!resp.ok || data.error) throw new Error(data.error || ('HTTP ' + resp.status));
+      var data = out.data;
+      if (data.error) throw new Error(data.error);
       $('result').textContent = data.description || '（模型未返回描述）';
       $('meta').textContent = '模型：' + (data.model || '-') + ' · 来源：本地上传（EXIF 已在浏览器剥离）';
       $('uploadStatus').textContent = '完成。服务端未保存图片，响应已禁止缓存。';
