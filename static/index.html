@@ -58,6 +58,7 @@
     user-select: none;
     margin-top: 14px;
     font-size: 15px;
+    text-decoration: none;
   }
   .drag:active { cursor: grabbing; }
   .drag:hover { filter: brightness(1.08); }
@@ -139,7 +140,7 @@
       <li>在浏览器里打开任意一张图片（网址以 .jpg/.png/.webp 等结尾）。</li>
       <li>点一下书签，就会跳到本页并自动出描述。</li>
     </ol>
-    <div class="drag" id="bm" title="拖我到书签栏">🔍 描述这张图片</div>
+    <a class="drag" id="bm" href="#" title="拖我到书签栏">🔍 描述这张图片</a>
     <p class="meta">小工具代码（也可手动新建书签，把这段粘到网址栏）：</p>
     <textarea id="bmCode" readonly style="font-family:monospace;font-size:11px;min-height:80px;"></textarea>
   </div>
@@ -167,7 +168,7 @@
       'if(!isImg && !(document.images.length===1 && document.body && document.body.children.length<=2)){' +
         'if(!confirm("当前页面看起来不是一张图片，仍要描述吗？")) return;' +
       '}' +
-      'window.open(' + JSON.stringify(target) + '?url=' + 'encodeURIComponent(u), "_blank");' +
+      'window.open(' + JSON.stringify(target + '?url=') + '+encodeURIComponent(u), "_blank");' +
     '})();';
   }
 
