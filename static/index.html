@@ -133,6 +133,8 @@
   }
   @keyframes spin { to { transform: rotate(360deg); } }
   a { color: var(--accent2); }
+  .usage-note { text-align: center; color: var(--muted); font-size: 12px; margin: 24px 0 0; opacity: .7; }
+  .usage-note b { color: var(--accent); font-weight: 600; }
 </style>
 </head>
 <body>
@@ -191,6 +193,8 @@
     <input type="text" id="manualUrl" placeholder="https://example.com/cat.jpg">
     <button class="act" id="manualRun">描述这张图</button>
   </div>
+
+  <p id="usageNote" class="usage-note">已被使用 <b id="usageCount">—</b> 次</p>
 </div>
 
 <script>
@@ -412,6 +416,17 @@
     showPreview(u);
     runDescribe(u, $('task').value.trim());
   });
+
+  // 读取匿名使用计数（仅次数），失败则静默隐藏，绝不影响主功能
+  fetch('/api/stats').then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (d) {
+      if (d && typeof d.total === 'number') {
+        $('usageCount').textContent = d.total.toLocaleString('zh-CN');
+      } else {
+        $('usageNote').style.display = 'none';
+      }
+    })
+    .catch(function () { $('usageNote').style.display = 'none'; });
 })();
 </script>
 </body>
