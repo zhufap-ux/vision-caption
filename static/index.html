@@ -197,7 +197,18 @@
 (function () {
   var API = '/api/describe';
   var UPLOAD_API = '/api/describe_upload';
+  var MAX_DATA_LEN = 700000; // 网关请求体上限约 1MB，图片 data URL 控制在此长度内留足余量
   var $ = function (id) { return document.getElementById(id); };
+
+  // 统一解析响应：非 JSON（如网关 413 HTML）时给出可读错误，而不是抛 JSON.parse 原始异常
+  async function parseResp(resp) {
+    var ct = resp.headers.get('content-type') || '';
+    if (ct.indexOf('application/json') < 0) {
+      var txt = await resp.text();
+      throw new Error('服务返回异常（HTTP ' + resp.status + '）：' + txt.replace(/<[^>]*>/g, ' ').trim().slice(0, 120));
+    }
+    return await resp.json();
+  }
 
   // 生成 bookmarklet：读取当前图片页 URL，跳到本页并带 url 参数
   function buildBookmarklet() {
@@ -240,7 +251,7 @@
     try {
       var q = new URLSearchParams({ url: url, task: task });
       var resp = await fetch(API + '?' + q.toString());
-      var data = await resp.json();
+      var data = await parseResp(resp);
       if (!resp.ok || data.error) {
         throw new Error(data.error || ('HTTP ' + resp.status));
       }
@@ -263,16 +274,29 @@
         img.onerror = function () { reject(new Error('图片解码失败')); };
         img.onload = function () {
           var w = img.naturalWidth, h = img.naturalHeight;
-          var scale = Math.min(1, 2000 / Math.max(w, h)); // 超大图降采样，减少外发数据
+          var scale = Math.min(1, 2000 / Math.max(w, h)); // 先限制最大边 2000
           var cw = Math.max(1, Math.round(w * scale));
           var ch = Math.max(1, Math.round(h * scale));
           var c = document.createElement('canvas');
-          c.width = cw; c.height = ch;
           var ctx = c.getContext('2d');
-          ctx.fillStyle = '#ffffff';       // 透明图铺白底，避免转 JPEG 后变黑
-          ctx.fillRect(0, 0, cw, ch);
-          ctx.drawImage(img, 0, 0, cw, ch); // 重绘 = 丢弃全部 EXIF（GPS/设备/时间）
-          resolve(c.toDataURL('image/jpeg', 0.92));
+          // 循环压缩：逐步降质量再降尺寸，直到 data URL 短到能过 1MB 网关限制。
+          // 每次缩放重绘都会剥离 EXIF，所以隐私保证不变。
+          var qualities = [0.92, 0.82, 0.72, 0.62, 0.52, 0.42];
+          var dataUrl = '';
+          for (var round = 0; round < 6; round++) {
+            for (var qi = 0; qi < qualities.length; qi++) {
+              c.width = cw; c.height = ch;
+              ctx.fillStyle = '#ffffff';     // 透明图铺白底，避免转 JPEG 后变黑
+              ctx.fillRect(0, 0, cw, ch);
+              ctx.drawImage(img, 0, 0, cw, ch); // 重绘 = 丢弃全部 EXIF
+              dataUrl = c.toDataURL('image/jpeg', qualities[qi]);
+              if (dataUrl.length <= MAX_DATA_LEN) { resolve(dataUrl); return; }
+            }
+            // 该尺寸下质量已降到最低仍超限，缩小边长再来一轮
+            cw = Math.max(1, Math.round(cw * 0.75));
+            ch = Math.max(1, Math.round(ch * 0.75));
+          }
+          resolve(dataUrl); // 极小概率仍超限，交给后端/网关处理（此时会有友好提示）
         };
         img.src = reader.result;
       };
@@ -313,7 +337,7 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ image: dataUrl, task: $('task').value.trim() })
       });
-      var data = await resp.json();
+      var data = await parseResp(resp);
       if (!resp.ok || data.error) throw new Error(data.error || ('HTTP ' + resp.status));
       $('result').textContent = data.description || '（模型未返回描述）';
       $('meta').textContent = '模型：' + (data.model || '-') + ' · 来源：本地上传（EXIF 已在浏览器剥离）';
