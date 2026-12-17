@@ -14,7 +14,10 @@
 """
 
 import base64
+import json
 import os
+import threading
+from datetime import datetime, timezone, timedelta
 
 import httpx
 from fastapi import FastAPI, Query, Request
@@ -33,6 +36,85 @@ FALLBACK_MODELS = ["gemini-3.8-flash", "gpt-5", "grok-4-fast", "gemini-4-argon"]
 
 # 静态页面挂到根路径（放在 /api 注册之后，避免路由抢占）
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
+
+# ===== 极简调用计数器 =====
+# 只累计三个纯数字：成功描述次数、按日期分布、首末时间。
+# 绝不记录 IP、图片、描述内容或任何请求正文，符合隐私约定。
+# 存储：优先应用目录下的 JSON 文件（原子写）；只读文件系统时降级到内存。
+# 注意：平台容器深度休眠/重新部署会重建实例，文件与内存都会重置——
+# 这是"本次运行以来"的计数，不是永久累计；每次计数会打印一行纯数字到运行日志便于追溯。
+_STATS_LOCK = threading.Lock()
+_MEM_STATS = None  # 文件不可写时的内存兜底
+# 优先应用目录（若将来挂卷可持久），不可写再退到 /tmp
+_STATS_CANDIDATES = [
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), ".usage_stats.json"),
+    os.path.join("/tmp", "vision-caption-usage.json"),
+]
+
+
+def _blank_stats() -> dict:
+    return {"total": 0, "days": {}, "first": None, "last": None}
+
+
+def _stats_path() -> str | None:
+    """返回第一个可写的统计文件路径；都不可写则返回 None（用内存兜底）。"""
+    for p in _STATS_CANDIDATES:
+        d = os.path.dirname(p)
+        if os.access(d, os.W_OK):
+            return p
+    return None
+
+
+def _load_stats() -> dict:
+    global _MEM_STATS
+    path = _stats_path()
+    if path and os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and isinstance(data.get("total"), int):
+                data.setdefault("days", {})
+                data.setdefault("first", None)
+                data.setdefault("last", None)
+                return data
+        except Exception:  # noqa: BLE001
+            pass
+    return dict(_MEM_STATS) if _MEM_STATS else _blank_stats()
+
+
+def _save_stats(data: dict) -> None:
+    global _MEM_STATS
+    _MEM_STATS = dict(data)  # 内存始终同步一份
+    path = _stats_path()
+    if not path:
+        return
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except Exception:  # noqa: BLE001
+        pass  # 只读环境：保留内存兜底
+
+
+def _bump_usage() -> int:
+    """成功返回一次描述后调用：计数 +1，返回累计次数。线程安全。"""
+    with _STATS_LOCK:
+        s = _load_stats()
+        s["total"] = s.get("total", 0) + 1
+        # 北京时间（UTC+8）按天归档，与看板其他部分一致
+        day = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+        days = s.get("days") or {}
+        days[day] = days.get(day, 0) + 1
+        s["days"] = days
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        if not s.get("first"):
+            s["first"] = now
+        s["last"] = now
+        _save_stats(s)
+        # 纯数字日志，便于从运行日志追溯；不含任何请求内容
+        print(f"[USAGE] total={s['total']} day={day}", flush=True)
+        return s["total"]
 
 
 @app.middleware("http")
@@ -183,6 +265,18 @@ async def health():
     return {"ok": True, "token_injected": bool(token)}
 
 
+@app.get("/api/stats")
+async def stats():
+    """返回匿名使用统计（仅次数与日期，不含任何用户/图片信息）。"""
+    s = _load_stats()
+    return {
+        "total": s.get("total", 0),
+        "days": s.get("days", {}),
+        "first": s.get("first"),
+        "last": s.get("last"),
+    }
+
+
 @app.get("/api/describe")
 async def describe(
     url: str = Query(..., description="图片 URL"),
@@ -215,6 +309,7 @@ async def describe(
             if content2 and content2.strip():
                 content, data = content2, data2
 
+    _bump_usage()  # 仅在成功产出描述后计一次有效调用
     return {
         "description": (content or "").strip(),
         "model": (data or {}).get("model", model),
@@ -258,6 +353,7 @@ async def describe_upload(req: UploadRequest):
     if err:
         return JSONResponse({"error": err}, status_code=502)
 
+    _bump_usage()  # 仅在成功产出描述后计一次有效调用
     return {
         "description": (content or "").strip(),
         "model": (data or {}).get("model", req.model),
