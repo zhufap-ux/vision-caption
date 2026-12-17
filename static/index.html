@@ -98,6 +98,29 @@
   }
   .steps { font-size: 14px; color: var(--muted); }
   .steps li { margin-bottom: 6px; }
+  .dropzone {
+    border: 1.5px dashed var(--border);
+    border-radius: 10px;
+    padding: 22px 16px;
+    margin: 12px 0;
+    text-align: center;
+    color: var(--muted);
+    font-size: 14px;
+    cursor: pointer;
+    transition: border-color .15s, background .15s, color .15s;
+  }
+  .dropzone.over { border-color: var(--accent); background: #141b1a; color: var(--accent); }
+  input[type=file] { font-size: 13px; color: var(--muted); max-width: 100%; }
+  .privacy {
+    font-size: 12.5px;
+    color: var(--muted);
+    background: #11141a;
+    border-radius: 8px;
+    padding: 10px 12px;
+    margin: 12px 0 0;
+    line-height: 1.55;
+  }
+  .privacy b { color: var(--accent); font-weight: 600; }
   .spinner {
     display: inline-block;
     width: 14px; height: 14px;
@@ -132,6 +155,22 @@
     </div>
   </div>
 
+  <!-- 本地上传区 -->
+  <div class="card">
+    <h2>上传本地图片</h2>
+    <div class="dropzone" id="dropzone">
+      点击下方按钮选图，或把图片文件拖到这里<br>
+      <span style="font-size:12px;">支持 JPG / PNG / WebP / GIF，最大 8MB</span>
+    </div>
+    <input type="file" id="fileInput" accept="image/*">
+    <div class="meta" id="uploadStatus"></div>
+    <p class="privacy">
+      <b>隐私说明：</b>图片先在<b>你的浏览器里</b>去掉 GPS 定位、设备型号、拍摄时间（EXIF），只保留像素；
+      再通过 HTTPS 传到本服务，服务端<b>不保存、不记日志</b>，仅转给视觉模型生成描述后立即丢弃。
+      请注意：图片像素本身仍需发送给模型才能被识别，涉及隐私的照片请勿上传。
+    </p>
+  </div>
+
   <!-- bookmarklet 生成区 -->
   <div class="card">
     <h2>把书签拖到书签栏</h2>
@@ -157,6 +196,7 @@
 <script>
 (function () {
   var API = '/api/describe';
+  var UPLOAD_API = '/api/describe_upload';
   var $ = function (id) { return document.getElementById(id); };
 
   // 生成 bookmarklet：读取当前图片页 URL，跳到本页并带 url 参数
@@ -212,6 +252,98 @@
       $('result').textContent = '出错了：' + (e.message || e);
     }
   }
+
+  // ===== 本地上传：浏览器内剥离 EXIF 后以 POST body 上传 =====
+  function stripExif(file) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onerror = function () { reject(new Error('读取文件失败')); };
+      reader.onload = function () {
+        var img = new Image();
+        img.onerror = function () { reject(new Error('图片解码失败')); };
+        img.onload = function () {
+          var w = img.naturalWidth, h = img.naturalHeight;
+          var scale = Math.min(1, 2000 / Math.max(w, h)); // 超大图降采样，减少外发数据
+          var cw = Math.max(1, Math.round(w * scale));
+          var ch = Math.max(1, Math.round(h * scale));
+          var c = document.createElement('canvas');
+          c.width = cw; c.height = ch;
+          var ctx = c.getContext('2d');
+          ctx.fillStyle = '#ffffff';       // 透明图铺白底，避免转 JPEG 后变黑
+          ctx.fillRect(0, 0, cw, ch);
+          ctx.drawImage(img, 0, 0, cw, ch); // 重绘 = 丢弃全部 EXIF（GPS/设备/时间）
+          resolve(c.toDataURL('image/jpeg', 0.92));
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function runUpload(file) {
+    if (!file) return;
+    if (!/^image\//.test(file.type)) {
+      $('uploadStatus').textContent = '请选择图片文件';
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      $('uploadStatus').textContent = '图片超过 8MB，请换一张小一点的';
+      return;
+    }
+    $('uploadStatus').textContent = '正在本地处理（去掉 GPS / 设备信息）…';
+    var dataUrl;
+    try {
+      dataUrl = await stripExif(file);
+    } catch (e) {
+      $('uploadStatus').textContent = '处理失败：' + (e.message || e);
+      return;
+    }
+    // 上传图不走 URL 模式，避免「重新描述」误用旧的公网地址
+    imageUrl = '';
+    $('manualUrl').value = '';
+    $('imgEl').src = dataUrl;
+    $('imgPreview').classList.remove('hidden');
+    $('result').classList.remove('err');
+    $('result').innerHTML = '<span class="spinner"></span>正在识别本地图片…';
+    $('meta').textContent = '';
+    $('uploadStatus').textContent = '正在上传并识别（服务端不保存图片）…';
+    try {
+      var resp = await fetch(UPLOAD_API, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image: dataUrl, task: $('task').value.trim() })
+      });
+      var data = await resp.json();
+      if (!resp.ok || data.error) throw new Error(data.error || ('HTTP ' + resp.status));
+      $('result').textContent = data.description || '（模型未返回描述）';
+      $('meta').textContent = '模型：' + (data.model || '-') + ' · 来源：本地上传（EXIF 已在浏览器剥离）';
+      $('uploadStatus').textContent = '完成。服务端未保存图片，响应已禁止缓存。';
+    } catch (e) {
+      $('result').classList.add('err');
+      $('result').textContent = '出错了：' + (e.message || e);
+      $('uploadStatus').textContent = '上传失败';
+    }
+  }
+
+  $('fileInput').addEventListener('change', function (e) {
+    if (e.target.files && e.target.files[0]) runUpload(e.target.files[0]);
+  });
+  var dz = $('dropzone');
+  dz.addEventListener('click', function () { $('fileInput').click(); });
+  ['dragenter', 'dragover'].forEach(function (ev) {
+    dz.addEventListener(ev, function (e) {
+      e.preventDefault(); e.stopPropagation(); dz.classList.add('over');
+    });
+  });
+  ['dragleave', 'drop'].forEach(function (ev) {
+    dz.addEventListener(ev, function (e) {
+      e.preventDefault(); e.stopPropagation(); dz.classList.remove('over');
+    });
+  });
+  dz.addEventListener('drop', function (e) {
+    var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (f) runUpload(f);
+  });
 
   if (imageUrl) {
     showPreview(imageUrl);
